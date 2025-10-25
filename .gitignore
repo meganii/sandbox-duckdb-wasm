@@ -1,0 +1,6 @@
+# # .gitkeep file to ensure the sample-data directory is tracked
+# sample-data/.gitkeep
+# Ignore all other files in the sample-data directory
+sample-data/*
+# Except the .gitkeep file
+!sample-data/.gitkeep

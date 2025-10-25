@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scrapbox STATS Lab (DuckDB WASM)</title>
+</head>
+
+<body>
+    <h1>Scrapbox STATS Lab (DuckDB WASM)</h1>
+    <p>Scrapboxの <code>project.json</code> を読み込むと、統計が表示されます。</p>
+    <input type="file" id="file" accept=".json" />
+    <div id="output" style="margin-top: 2em;"></div>
+    <script>
+        const getDb = async () => {
+            const duckdb = window.duckdbduckdbWasm;
+            // @ts-ignore
+            if (window._db) return window._db;
+            const JSDELIVR_BUNDLES = duckdb.getJsDelivrBundles();
+
+            // Select a bundle based on browser checks
+            const bundle = await duckdb.selectBundle(JSDELIVR_BUNDLES);
+
+            const worker_url = URL.createObjectURL(
+                new Blob([`importScripts("${bundle.mainWorker}");`], {
+                    type: "text/javascript",
+                })
+            );
+
+            // Instantiate the asynchronous version of DuckDB-wasm
+            const worker = new Worker(worker_url);
+            // const logger = null //new duckdb.ConsoleLogger();
+            const logger = new duckdb.ConsoleLogger();
+            const db = new duckdb.AsyncDuckDB(logger, worker);
+            await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+            URL.revokeObjectURL(worker_url);
+            window._db = db;
+            return db;
+        };
+    </script>
+    <script type="module">
+        import * as duckdbduckdbWasm from "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.30.0/+esm";
+        window.duckdbduckdbWasm = duckdbduckdbWasm;
+
+        const fileInput = document.getElementById("file");
+        const output = document.getElementById("output");
+
+        const formatDay = (value) => {
+            if (!value) return "";
+            const dateInput = typeof value === "string" ? `${value}Z` : value;
+            const date = new Date(dateInput);
+            if (Number.isNaN(date.getTime())) return value;
+            return date.toISOString().slice(0, 10);
+        };
+
+        fileInput.addEventListener("change", async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            output.innerHTML = "<p>読み込み中...</p>";
+
+            try {
+                const text = await file.text();
+                const json = JSON.parse(text);
+                const toEpoch = (value) => {
+                    if (typeof value === "number") return Number.isFinite(value) ? value : null;
+                    if (typeof value === "string" && value.trim()) {
+                        const num = Number(value);
+                        return Number.isFinite(num) ? num : null;
+                    }
+                    return null;
+                };
+
+                const pages = (json.pages ?? []).map((p) => ({
+                    title: typeof p.title === "string" ? p.title : String(p.title ?? ""),
+                    text: Array.isArray(p.lines)
+                        ? p.lines
+                            .map((line) =>
+                                typeof line === "string" ? line : typeof line?.text === "string" ? line.text : ""
+                            )
+                            .join("\n")
+                        : "",
+                    created: toEpoch(p.created),
+                    updated: toEpoch(p.updated),
+                }));
+
+                const db = await getDb();
+                const conn = await db.connect();
+
+                try {
+                    await conn.query("DROP TABLE IF EXISTS pages;");
+                    await conn.query(`
+                        CREATE TABLE pages (
+                            title TEXT,
+                            text TEXT,
+                            created BIGINT,
+                            updated BIGINT
+                        );
+                    `);
+
+                    const insert = await conn.prepare("INSERT INTO pages (title, text, created, updated) VALUES (?, ?, ?, ?);");
+                    for (const p of pages) {
+                        await insert.query(p.title, p.text, p.created, p.updated);
+                    }
+                    await insert.close();
+
+                    const linkPattern = String.raw`\[([^\]]+)\]`;
+                    const tagPattern = String.raw`tag:\s*([\w一-龠ぁ-んァ-ヶー]+)`;
+
+                    const stats = {};
+
+                    const total = await conn.query("SELECT COUNT(*) AS cnt FROM pages;");
+                    stats.pageCount = total.toArray()[0].cnt ?? 0;
+
+                    const links = await conn.query(`
+                        SELECT COALESCE(SUM(array_length(regexp_extract_all(text, '${linkPattern}', 1))), 0) AS total_links
+                        FROM pages;
+                    `);
+                    stats.linkCount = links.toArray()[0].total_links ?? 0;
+
+                    const tags = await conn.query(`
+                        WITH tag_list AS (
+                            SELECT UNNEST(regexp_extract_all(text, '${tagPattern}', 1)) AS tag
+                            FROM pages
+                        )
+                        SELECT tag, COUNT(*) AS count
+                        FROM tag_list
+                        WHERE tag IS NOT NULL AND tag <> ''
+                        GROUP BY tag
+                        ORDER BY count DESC
+                        LIMIT 10;
+                    `);
+                    stats.tags = tags.toArray();
+
+                    const activity = await conn.query(`
+                        SELECT date_trunc('day', to_timestamp(created)) AS day, COUNT(*) AS count
+                        FROM pages
+                        WHERE created IS NOT NULL
+                        GROUP BY day
+                        ORDER BY day ASC;
+                    `);
+                    stats.activity = activity.toArray();
+
+                    output.innerHTML = `
+                        <h2>📊 Scrapbox STATS</h2>
+                        <ul>
+                            <li>ページ数: ${stats.pageCount}</li>
+                            <li>リンク数: ${stats.linkCount}</li>
+                        </ul>
+                        <h3>🏷️ タグ Top10</h3>
+                        ${stats.tags.length
+                            ? `<table border="1" cellspacing="0" cellpadding="4">
+                                    <tr><th>タグ</th><th>出現数</th></tr>
+                                    ${stats.tags.map((t) => `<tr><td>${t.tag}</td><td>${t.count}</td></tr>`).join("")}
+                                </table>`
+                            : "<p>タグが検出されませんでした。</p>"
+                        }
+                        <h3>🗓️ 作成日別ページ数</h3>
+                        ${stats.activity.length
+                            ? `<table border="1" cellspacing="0" cellpadding="4">
+                                    <tr><th>日付</th><th>作成ページ数</th></tr>
+                                    ${stats.activity.map((d) => `<tr><td>${formatDay(d.day)}</td><td>${d.count}</td></tr>`).join("")}
+                                </table>`
+                            : "<p>作成日のデータがありません。</p>"
+                        }
+                    `;
+                } finally {
+                    await conn.close();
+                }
+            } catch (err) {
+                console.error(err);
+                output.innerHTML = `<p style="color: red;">エラーが発生しました: ${err.message}</p>`;
+            }
+        });
+
+
+    </script>
+</body>
+
+</html>
