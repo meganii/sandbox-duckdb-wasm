@@ -5,6 +5,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Scrapbox STATS Lab (DuckDB WASM)</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 
 <body>
@@ -71,6 +72,19 @@
                     return null;
                 };
 
+                const toNumber = (value, { fallback = 0, allowNull = false } = {}) => {
+                    if (value == null) return allowNull ? null : fallback;
+                    if (typeof value === "bigint") {
+                        const num = Number(value);
+                        return Number.isFinite(num) ? num : fallback;
+                    }
+                    if (typeof value === "number") {
+                        return Number.isFinite(value) ? value : fallback;
+                    }
+                    const num = Number(value);
+                    return Number.isFinite(num) ? num : fallback;
+                };
+
                 const pages = (json.pages ?? []).map((p) => ({
                     title: typeof p.title === "string" ? p.title : String(p.title ?? ""),
                     text: Array.isArray(p.lines)
@@ -110,13 +124,13 @@
                     const stats = {};
 
                     const total = await conn.query("SELECT COUNT(*) AS cnt FROM pages;");
-                    stats.pageCount = total.toArray()[0].cnt ?? 0;
+                    stats.pageCount = toNumber(total.toArray()[0]?.cnt, { fallback: 0 });
 
                     const links = await conn.query(`
                         SELECT COALESCE(SUM(array_length(regexp_extract_all(text, '${linkPattern}', 1))), 0) AS total_links
                         FROM pages;
                     `);
-                    stats.linkCount = links.toArray()[0].total_links ?? 0;
+                    stats.linkCount = toNumber(links.toArray()[0]?.total_links, { fallback: 0 });
 
                     const tags = await conn.query(`
                         WITH tag_list AS (
@@ -130,7 +144,12 @@
                         ORDER BY count DESC
                         LIMIT 10;
                     `);
-                    stats.tags = tags.toArray();
+                    stats.tags = tags
+                        .toArray()
+                        .map((t) => ({
+                            tag: t.tag,
+                            count: toNumber(t.count, { fallback: 0 }),
+                        }));
 
                     const activity = await conn.query(`
                         SELECT date_trunc('day', to_timestamp(created)) AS day, COUNT(*) AS count
@@ -139,7 +158,12 @@
                         GROUP BY day
                         ORDER BY day ASC;
                     `);
-                    stats.activity = activity.toArray();
+                    stats.activity = activity
+                        .toArray()
+                        .map((row) => ({
+                            day: row.day,
+                            count: toNumber(row.count, { fallback: 0 }),
+                        }));
 
                     output.innerHTML = `
                         <h2>📊 Scrapbox STATS</h2>
@@ -157,13 +181,73 @@
                         }
                         <h3>🗓️ 作成日別ページ数</h3>
                         ${stats.activity.length
-                            ? `<table border="1" cellspacing="0" cellpadding="4">
+                            ? `<div style="max-width: 600px;">
+                                    <canvas id="activityChart" height="300"></canvas>
+                                </div>
+                                <table border="1" cellspacing="0" cellpadding="4">
                                     <tr><th>日付</th><th>作成ページ数</th></tr>
                                     ${stats.activity.map((d) => `<tr><td>${formatDay(d.day)}</td><td>${d.count}</td></tr>`).join("")}
                                 </table>`
                             : "<p>作成日のデータがありません。</p>"
                         }
                     `;
+
+                    if (stats.activity.length) {
+                        const labels = stats.activity.map((d) => formatDay(d.day));
+                        const counts = stats.activity.map((d) => d.count);
+                        const ctx = output.querySelector("#activityChart");
+
+                        if (ctx) {
+                            if (window._activityChart) {
+                                window._activityChart.destroy();
+                            }
+
+                            window._activityChart = new Chart(ctx, {
+                                type: "line",
+                                data: {
+                                    labels,
+                                    datasets: [
+                                        {
+                                            label: "作成ページ数",
+                                            data: counts,
+                                            fill: false,
+                                            tension: 0.2,
+                                            borderColor: "#2563eb",
+                                            backgroundColor: "rgba(37, 99, 235, 0.2)",
+                                            pointRadius: 3,
+                                        },
+                                    ],
+                                },
+                                options: {
+                                    responsive: true,
+                                    maintainAspectRatio: false,
+                                    scales: {
+                                        x: {
+                                            title: {
+                                                display: true,
+                                                text: "日付",
+                                            },
+                                        },
+                                        y: {
+                                            beginAtZero: true,
+                                            title: {
+                                                display: true,
+                                                text: "作成ページ数",
+                                            },
+                                            ticks: {
+                                                precision: 0,
+                                            },
+                                        },
+                                    },
+                                    plugins: {
+                                        legend: {
+                                            display: false,
+                                        },
+                                    },
+                                },
+                            });
+                        }
+                    }
                 } finally {
                     await conn.close();
                 }
