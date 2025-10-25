@@ -5,6 +5,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Scrapbox STATS Lab (DuckDB WASM)</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 
 <body>
@@ -157,13 +158,73 @@
                         }
                         <h3>🗓️ 作成日別ページ数</h3>
                         ${stats.activity.length
-                            ? `<table border="1" cellspacing="0" cellpadding="4">
+                            ? `<div style="max-width: 600px;">
+                                    <canvas id="activityChart" height="300"></canvas>
+                                </div>
+                                <table border="1" cellspacing="0" cellpadding="4">
                                     <tr><th>日付</th><th>作成ページ数</th></tr>
                                     ${stats.activity.map((d) => `<tr><td>${formatDay(d.day)}</td><td>${d.count}</td></tr>`).join("")}
                                 </table>`
                             : "<p>作成日のデータがありません。</p>"
                         }
                     `;
+
+                    if (stats.activity.length) {
+                        const labels = stats.activity.map((d) => formatDay(d.day));
+                        const counts = stats.activity.map((d) => d.count);
+                        const ctx = output.querySelector("#activityChart");
+
+                        if (ctx) {
+                            if (window._activityChart) {
+                                window._activityChart.destroy();
+                            }
+
+                            window._activityChart = new Chart(ctx, {
+                                type: "line",
+                                data: {
+                                    labels,
+                                    datasets: [
+                                        {
+                                            label: "作成ページ数",
+                                            data: counts,
+                                            fill: false,
+                                            tension: 0.2,
+                                            borderColor: "#2563eb",
+                                            backgroundColor: "rgba(37, 99, 235, 0.2)",
+                                            pointRadius: 3,
+                                        },
+                                    ],
+                                },
+                                options: {
+                                    responsive: true,
+                                    maintainAspectRatio: false,
+                                    scales: {
+                                        x: {
+                                            title: {
+                                                display: true,
+                                                text: "日付",
+                                            },
+                                        },
+                                        y: {
+                                            beginAtZero: true,
+                                            title: {
+                                                display: true,
+                                                text: "作成ページ数",
+                                            },
+                                            ticks: {
+                                                precision: 0,
+                                            },
+                                        },
+                                    },
+                                    plugins: {
+                                        legend: {
+                                            display: false,
+                                        },
+                                    },
+                                },
+                            });
+                        }
+                    }
                 } finally {
                     await conn.close();
                 }
